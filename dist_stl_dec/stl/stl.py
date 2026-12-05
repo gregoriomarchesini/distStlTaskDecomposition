@@ -115,20 +115,21 @@ class TimeInterval :
         "returns true if a given time instant of time interval is contained in the interval"
         
         if isinstance(time,TimeInterval) :
-            
+
+            if time.is_empty() : # the empty set is contained in any set
+                return True
+            if self.is_empty() :
+                return False
+
             a1,b1 = time.a,time.b
             a2,b2 = self._a,self._b
-            
-            if a1>=a2 and b1<=b2 :
-                return True
-            else :
-                return False
+
+            return (a1>=a2) and (b1<=b2)
         else :
-            time = float(time)
-            if (self._a >= time) and (time <= self._b) :
-                return True
-            else :
+            if self.is_empty() :
                 return False
+            time = float(time)
+            return self._a <= time <= self._b
             
     def union(self,timeInt:"TimeInterval") -> "TimeInterval":
         """returns the union of two intervals if the two are intersecting"""
@@ -425,8 +426,9 @@ class CollaborativePredicate(PolytopicPredicate):
         # change center direction of the predicate
         if not self._is_parametric :
             self._center = - self._center
-        # change matrix A
+        # change matrix A (the vertices of the flipped polytope are the opposite of the original ones)
         self._polytope = pc.Polytope(-self._polytope.A,self._polytope.b)
+        self._vertices = [-vertex for vertex in self._vertices]
     
     @classmethod
     def create_parametric_predicate(cls,polytope_0     : pc.Polytope , source_agent_id: UniqueIdentifier, target_agent_id: UniqueIdentifier,) -> "IndependentPredicate":
@@ -828,9 +830,9 @@ class IndependentSmoothMinBarrierFunction(BarrierFunction):
             # ^^ each terms becomes very big when the switch function is off and the gradient of that component will be zero because the linear barrier component sets the gradient to zero (using the switch function)
         
         smooth_min_sym      = -ca.log(sum)/self._eta
-        smooth_min_fun      = ca.Function("smooth_min",[x,t],[smooth_min_sym * ca.if_else(cumulative_switch>0. ,1.0,0.)])
-        gradient_fun        = ca.Function("smooth_min_gradient",[x,t],[ca.jacobian(smooth_min_sym,x)])
-        time_derivative_fun = ca.Function("smooth_min_time_derivative",[x,t],[ca.jacobian(smooth_min_sym,t)])
+        smooth_min_fun      = ca.Function("smooth_min",[x,t],[smooth_min_sym * ca.if_else(cumulative_switch>0. ,1.0,0.)]).expand()
+        gradient_fun        = ca.Function("smooth_min_gradient",[x,t],[ca.jacobian(smooth_min_sym,x)]).expand()
+        time_derivative_fun = ca.Function("smooth_min_time_derivative",[x,t],[ca.jacobian(smooth_min_sym,t)]).expand()
         
         return smooth_min_fun, gradient_fun, time_derivative_fun
     
@@ -894,9 +896,9 @@ class CollaborativeSmoothMinBarrierFunction(BarrierFunction):
             # ^^ each terms becomes very big when the switch function is off and the gradient of that component will be zero because the linear barrier component sets the gradient to zero (using the switch function)
         
         smooth_min_sym      = -1/self._eta * ca.log(sum)
-        smooth_min_fun      = ca.Function("smooth_min",[x_source,x_target,t],[smooth_min_sym* ca.if_else(cumulative_switch>0. ,1.0,0.)])
-        gradient_fun        = ca.Function("smooth_min_gradient",[x_source,x_target,t],[ca.jacobian(smooth_min_sym,x_target)]) 
-        time_derivative_fun = ca.Function("smooth_min_time_derivative",[x_source,x_target,t],[ca.jacobian(smooth_min_sym,t)])
+        smooth_min_fun      = ca.Function("smooth_min",[x_source,x_target,t],[smooth_min_sym* ca.if_else(cumulative_switch>0. ,1.0,0.)]).expand()
+        gradient_fun        = ca.Function("smooth_min_gradient",[x_source,x_target,t],[ca.jacobian(smooth_min_sym,x_target)]).expand() 
+        time_derivative_fun = ca.Function("smooth_min_time_derivative",[x_source,x_target,t],[ca.jacobian(smooth_min_sym,t)]).expand()
         
         return smooth_min_fun, gradient_fun, time_derivative_fun
     

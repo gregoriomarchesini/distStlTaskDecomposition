@@ -12,3 +12,6 @@ simulations/publication_testing
 *.gpickle
 
 /*.egg-info
+# rendered videos / previews
+*.mp4
+simulations/**/preview.png

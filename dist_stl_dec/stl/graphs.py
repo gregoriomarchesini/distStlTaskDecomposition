@@ -86,7 +86,7 @@ class EdgeTaskManager() :
     def __init__(self, edge_i :int,edge_j:int,weight:float=1) -> None:
      
       if weight<=0 : # only accept positive weights
-          raise("Edge weight must be positive")
+          raise ValueError("Edge weight must be positive")
       
       self._weight = weight    
       self._weight = weight    
@@ -197,7 +197,7 @@ def normalize_graphs(*graphs : Union[CommunicationGraph,TaskGraph]) -> tuple[Com
     
     nodes = set()
     for graph in graphs :
-        nodes.union(set(graph.nodes))
+        nodes |= set(graph.nodes)
     
     for graph in graphs :
       graph.add_nodes_from(nodes)
@@ -231,14 +231,7 @@ def clean_task_graph(task_graph:TaskGraph) -> TaskGraph:
     
     if not isinstance(task_graph,TaskGraph) :
         raise ValueError("The input must be a TaskGraph object")
-
-    
-def clean_task_graph(task_graph:TaskGraph) -> TaskGraph:
-    """ Removes edges that do not have specifications"""
-    
-    if not isinstance(task_graph,TaskGraph) :
-        raise ValueError("The input must be a TaskGraph object")
-    for edge in task_graph.edges :
+    for edge in list(task_graph.edges) : # copy: edges are removed while iterating
         if not task_graph[edge[0]][edge[1]][MANAGER].has_specifications :
             task_graph.remove_edge(edge[0],edge[1])
     return task_graph

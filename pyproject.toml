@@ -16,7 +16,6 @@ dependencies = [
   "tqdm",
   "networkx",
   "polytope",
-  "loggers"
 ]
-[tool.setuptools]
-packages = ["dist_stl_dec"]
+[tool.setuptools.packages.find]
+include = ["dist_stl_dec*"] # the package and all its subpackages

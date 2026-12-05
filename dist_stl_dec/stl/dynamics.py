@@ -27,6 +27,7 @@ SOFTWARE.
 import casadi as ca
 import numpy as np
 from abc import ABC, abstractmethod
+from functools import cached_property
 from itertools import product
 from typing import TypeAlias
 
@@ -186,7 +187,7 @@ class DynamicalModel(ABC):
         """
         pass
     
-    @property
+    @cached_property # building a casadi Function is expensive: build it once
     def step_fun(self)->ca.Function:
         return self._get_step_function(rk4Steps=1)
     
@@ -197,7 +198,7 @@ class DynamicalModel(ABC):
         return self.f + self.g @ self.input_vector
 
 
-    @property
+    @cached_property # building a casadi Function is expensive: build it once
     def dynamics_fun(self)->ca.Function:
         """ 
         Return a casadi function that can be used to evaluate the dynamics for a given state and input. Note that this is different from the step funcition that is the discrete version of the continuous dynamics.
@@ -217,7 +218,7 @@ class DynamicalModel(ABC):
         
         return ca.Function('continuous_dynamics',[self.state_vector,self.input_vector],[self.dynamics_exp],["state","input"],["value"])
    
-    @property
+    @cached_property # building a casadi Function is expensive: build it once
     def g_fun(self)->ca.Function:
         """
         Casadi function that can be used to evaluate the g matrix for a given state. This is useful for example to compute the lie derivative of a barrier function along the system
@@ -234,7 +235,7 @@ class DynamicalModel(ABC):
         """
         return ca.Function('g',[self.state_vector],[self.g],["state"],["value"])
     
-    @property
+    @cached_property # building a casadi Function is expensive: build it once
     def f_fun(self)->ca.Function:
         """
         Casadi function that can be used to evaluate the f vector for a given state. This is useful for example to compute the lie derivative of a barrier function along the system

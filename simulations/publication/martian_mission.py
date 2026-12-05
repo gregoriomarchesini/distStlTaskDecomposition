@@ -9,11 +9,12 @@ from dist_stl_dec.stl.stl               import CollaborativePredicate,Independen
 from dist_stl_dec.stl.graphs        import TaskGraph, CommunicationGraph, normalize_graphs, show_graphs, visualize_tasks_in_the_graph
 from dist_stl_dec.simulator.sim        import MultiAgentSystem, simulate_agents
 from dist_stl_dec.stl.dynamics          import SingleIntegrator2D
-from dist_stl_dec.stlddec.decomposition import run_task_decomposition,DecompositionParameters
+from dist_stl_dec.stlddec.decomposition import run_task_decomposition,DecompositionParameters,extract_decomposition_history
 
 JIT                  = False  # if you want to just in time compile the code.
 USE_SAVED_TASK_GRAPH = False  # if you want to use the already decomposed graph from a previous simulation.
 SAVE_SIMULATION      = False # if you want to save the results of the simulation.
+N_WORKERS            = os.cpu_count() # processes used to solve the local problems of the decomposition in parallel (the result does not depend on it).
 
 # set seeds for replication
 np.random.seed(100)
@@ -146,10 +147,16 @@ else :
     new_task_graph, edge_computing_graph, agents_costs_and_penalties,decomposition_accuracy_per_task  = run_task_decomposition(communication_graph  = comm_graph, 
                                                                                                                                task_graph           = task_graph,
                                                                                                                                parameters           = parameters,
-                                                                                                                               jit                  = JIT)
+                                                                                                                               jit                  = JIT,
+                                                                                                                               n_workers            = N_WORKERS)
 
     with open(os.path.join( os.path.dirname(__file__),'new_task_graph.gpickle'), 'wb') as f:
         pickle.dump(new_task_graph, f, pickle.HIGHEST_PROTOCOL)
+    
+    # evolution of the decomposed sets over the iterations (used by render_video.py)
+    os.makedirs(os.path.join( os.path.dirname(__file__),"decomposition_result"),exist_ok=True)
+    with open(os.path.join( os.path.dirname(__file__),"decomposition_result","decomposition_history.pkl"), 'wb') as f:
+        pickle.dump(extract_decomposition_history(edge_computing_graph), f, pickle.HIGHEST_PROTOCOL)
         
         
 initial_conditions = np.load(os.path.join(os.path.dirname(os.path.realpath(__file__)),"initial_states.npy"))

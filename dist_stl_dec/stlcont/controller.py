@@ -185,7 +185,6 @@ class STLController(Publisher):
         self._barrier_functions           : dict[int,SmoothMinBarrier]   = {}    # for each neigbour you have a barrier function to satisfy
         
         self._slack_vars              : list[ca.MX]      = []
-        self._warm_start_sol          : ca.OptiSol       = None
         self._initialization_time     : float            = None  # time of initialization for the simulation
         
         # computed control reduction factor gamma
@@ -309,8 +308,25 @@ class STLController(Publisher):
             )
         
         self._optimizer.minimize(cost)
-        self._optimizer.solver("ipopt",p_opts,s_opts)
-        self._logger.debug(f"Recorded Follower neighbour : {self._follower_neighbour}")
+        self._optimizer.solver("ipopt",p_opts,s_opts) # used only as a fallback (see below)
+
+        # The control problem is a strictly convex QP in (input, slacks): quadratic cost and constraints that are linear in the decision
+        # variables (their coefficients depend on the parameters only). Its solution is unique, so it can be computed by an active set QP
+        # solver (qpOASES), which is exact and an order of magnitude faster than ipopt for these tiny problems. The QP is compiled once
+        # into a casadi Function. Ipopt is kept as a fallback for the (rare) degenerate cases where qpOASES fails.
+        opti = self._optimizer
+        self._ordered_parameters = ([self._params["state"][identifier] for identifier in self._params["state"].keys()] +
+                                    [self._params["state_closest_entity"], self._params["time"], self._params["gamma"], self._params["worse_impact_from_follower"]])
+        parameters_vector = ca.vertcat(*self._ordered_parameters)
+        qp_solver = ca.qpsol(f"controller_qp_{self._unique_identifier}", "qpoases",
+                             {"x": opti.x, "p": parameters_vector, "f": opti.f, "g": opti.g},
+                             {"printLevel": "none", "error_on_fail": True})
+        solution = qp_solver(x0 = ca.DM.zeros(opti.nx), p = parameters_vector, lbg = opti.lbg, ubg = opti.ubg)["x"]
+        input_from_solution = ca.Function("input_from_solution", [opti.x], [self._control_input_var])
+        self._qp_function = ca.Function(f"controller_{self._unique_identifier}", [parameters_vector], [input_from_solution(solution), solution])
+        self._last_qp_solution : np.ndarray | None = None
+
+        self._logger.debug("Recorded Follower neighbour : %s", self._follower_neighbour)
        
     def get_leader_and_follower_neighbours(self,leadership_tokens: dict[int,LeadershipToken]) -> tuple[list[int],int]:
         
@@ -566,10 +582,10 @@ class STLController(Publisher):
         barrier_value   = barrier.compute(x_source = agents_states[barrier.source_agent],
                                           x_target = agents_states[barrier.target_agent],
                                           t        = current_time)
-        self._logger.debug(f"Gradient for the barrier {(barrier.source_agent,barrier.target_agent)} :  {nabla_xi}")    
-        self._logger.debug(f"Value of the barrier {(barrier.source_agent,barrier.target_agent)} : {barrier_value}")
-        self._logger.debug(f"Current state of the agent {self._unique_identifier} : {current_agent_state}")
-        self._logger.debug(f"Current state of neighbour {neighbour_id} : {agents_states[neighbour_id]}")
+        if self._logger.isEnabledFor(logging.DEBUG): self._logger.debug(f"Gradient for the barrier {(barrier.source_agent,barrier.target_agent)} :  {nabla_xi}")    
+        if self._logger.isEnabledFor(logging.DEBUG): self._logger.debug(f"Value of the barrier {(barrier.source_agent,barrier.target_agent)} : {barrier_value}")
+        if self._logger.isEnabledFor(logging.DEBUG): self._logger.debug(f"Current state of the agent {self._unique_identifier} : {current_agent_state}")
+        if self._logger.isEnabledFor(logging.DEBUG): self._logger.debug(f"Current state of neighbour {neighbour_id} : {agents_states[neighbour_id]}")
         
         
         if np.linalg.norm(nabla_xi) <= 1E-6 : # case when the gradient is practically zero
@@ -593,7 +609,7 @@ class STLController(Publisher):
                                                     x_target = agents_states[barrier.target_agent],
                                                     t        = current_time)
             
-            self._logger.debug(f"value of the barrier is {barrier_value}")
+            if self._logger.isEnabledFor(logging.DEBUG): self._logger.debug(f"value of the barrier is {barrier_value}")
             
             alpha_barrier_value = self._alpha_fun(barrier_value)
             time_derivative     = barrier.time_derivative_at_time(x_source = agents_states[barrier.source_agent],
@@ -632,7 +648,7 @@ class STLController(Publisher):
                 self._logger.info(f"The computed gamma value is negative with value {self._gamma}. The gamma value is set at zero.")
                 self._gamma = 0
         
-        self._logger.debug(f"Gamma value is {self._gamma}")
+        if self._logger.isEnabledFor(logging.DEBUG): self._logger.debug(f"Gamma value is {self._gamma}")
         
     def compute_best_impact_for_follower(self,agents_states:dict[int,np.ndarray],current_time: float):
         
@@ -695,47 +711,44 @@ class STLController(Publisher):
             raise RuntimeError(f"The worse impact from the follower is not computed.Follower neighbour is {self._follower_neighbour}")
         
         
-        # set values of the parameters for the controller
+        # values of the parameters for the controller (same order as self._ordered_parameters)
+        worse_impact_from_follower = self._worse_impact_from_follower if self._follower_neighbour != None else 0.
+        parameter_values = ([np.asarray(current_states[id],dtype=float).reshape(-1) for id in self._params["state"].keys()] +
+                            [np.asarray(self.get_closest_state(current_states),dtype=float).reshape(-1)] +
+                            [np.asarray(value,dtype=float).reshape(-1) for value in (current_time,self._gamma,worse_impact_from_follower)])
+        parameter_values = np.concatenate(parameter_values)
+
+        # Fast path : exact QP solver.
+        try :
+            control_input, solution  = self._qp_function(parameter_values)
+            self._last_qp_solution   = solution.full()
+            self.flush_current_information()
+            return control_input.full().reshape(-1)
+        except RuntimeError :
+            self._logger.debug("qpOASES did not solve the control problem. Falling back to ipopt.")
+
+        # Fallback : ipopt.
         for id in self._params["state"].keys():
             self._optimizer.set_value(self._params["state"][id], current_states[id])
-            
+
         self._optimizer.set_value(self._params["state_closest_entity"],self.get_closest_state(current_states) )
         self._optimizer.set_value(self._params["time"], current_time)
         self._optimizer.set_value(self._params["gamma"], self._gamma)
-        if self._follower_neighbour != None:
-            self._optimizer.set_value(self._params["worse_impact_from_follower"],self._worse_impact_from_follower)
-
-        failed_computation = False
-        if self._warm_start_sol == None    :
-            try :
-                sol = self._optimizer.solve()
-                self._warm_start_sol   = sol
+        self._optimizer.set_value(self._params["worse_impact_from_follower"],worse_impact_from_follower)
+        if self._last_qp_solution is not None : # warm start from the most recent solution
+            self._optimizer.set_initial(self._optimizer.x, self._last_qp_solution)
         
-            except Exception as e1:
-                self._logger.info(f"Primary controller did not find a solution. Stand by.... The value of gamma is : {self._gamma}")
-                # self._logger.error(e1, exc_info=True)
-                failed_computation = True
-                
-        else :
-            try :
-                self._optimizer.set_initial(self._warm_start_sol.value_variables()) # if you get an error named "is_regular() failed" it means that the warm start solution had some nans. 
-                                                                                    # This comes from the fact that some variables are in the problem but are not in the objective or constraints (so they are returned as NAN in the solution)
-                sol = self._optimizer.solve()
-                self._warm_start_sol   = sol
-        
-            except Exception as e2:
-                self._logger.info(f"Primary controller did not find a solution. Stand by.... The value of gamma is : {self._gamma}")
-                # self._logger.error(e2, exc_info=True)
-                failed_computation = True
+        try :
+            sol = self._optimizer.solve()
+            self._last_qp_solution = np.asarray(sol.value(self._optimizer.x),dtype=float).reshape((-1,1))
+            control_input = np.asarray(sol.value(self._control_input_var),dtype=float).reshape(-1)
+        except Exception :
+            self._logger.info("Primary controller did not find a solution. Stand by.... The value of gamma is : %s", self._gamma)
+            control_input = np.zeros(2)
         
         # flush data.
         self.flush_current_information()
-        
-        if failed_computation:
-            failed_computation = False
-            return np.zeros((2,1))
-        else :
-            return sol.value(self._control_input_var)
+        return control_input
         
         
     def flush_current_information(self) :
@@ -760,12 +773,12 @@ class STLController(Publisher):
     
     def on_best_impact(self,unique_identifier:int,best_impact:float) -> None:
         """The publisher agent will puts its unique_identifier here and update the dictionary of this object"""
-        self._logger.debug(f"Agent {self._unique_identifier}  listening best impact from agent {unique_identifier}. Value is {best_impact}")
+        if self._logger.isEnabledFor(logging.DEBUG): self._logger.debug(f"Agent {self._unique_identifier}  listening best impact from agent {unique_identifier}. Value is {best_impact}")
         self._best_impact_from_leaders[unique_identifier] = best_impact
     
     def on_worse_impact(self,unique_identifier:int,worse_impacts_dict:dict[int,float]) -> None:
         """The publisher agent will puts its unique_identifier here and update the dictionary of this object"""
-        self._logger.debug(f"Agent {self._unique_identifier}  listening worse impact from agent {unique_identifier} with value {worse_impacts_dict[self._unique_identifier]}")
+        if self._logger.isEnabledFor(logging.DEBUG): self._logger.debug(f"Agent {self._unique_identifier}  listening worse impact from agent {unique_identifier} with value {worse_impacts_dict[self._unique_identifier]}")
         self._worse_impact_from_follower = worse_impacts_dict[self._unique_identifier] # you take the worse impact from the follower agent that is referenced to your unique_identifier
     
        

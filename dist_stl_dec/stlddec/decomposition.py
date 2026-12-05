@@ -6,9 +6,9 @@ import logging
 from typing import Iterable, TypeVar
 import matplotlib.pyplot as plt
 from tqdm import tqdm
-import contextlib
-import io
 from dataclasses import dataclass
+import multiprocessing as mp
+import os
 
 
 from ..stl.graphs import *
@@ -18,8 +18,6 @@ from  .transport import Publisher
 
 
 
-# Create a reusable StringIO buffer
-f = io.StringIO()
 
 def edge_set_from_path(path:list[int]) -> list[(int,int)] :
     """Returns the set of edges returning a path. Namley it gathers each couple of consective elements in a list as edges in the path
@@ -309,6 +307,21 @@ def get_inclusion_contraint(zeta:ca.MX, task_container:TaskOptiContainer,source:
     return constraints
 
 
+def _time_interval_of(task: "StlTask | TaskOptiContainer") -> TimeInterval :
+    """Returns the time interval of the temporal operator of a task (or of the task stored in a container)"""
+    if isinstance(task,TaskOptiContainer) :
+        task = task.task
+    return task.temporal_operator.time_interval
+
+
+def sorted_by_task_id(task_containers: Iterable[TaskOptiContainer]) -> list[TaskOptiContainer] :
+    """
+    Returns the containers sorted by the id of their task. Conflict sets are python sets of containers, whose iteration order depends
+    on memory addresses. Iterating over them in a fixed order makes the optimization problem (and hence the decomposition) reproducible.
+    """
+    return sorted(task_containers, key = lambda container: container.task.task_id)
+
+
 def any_parametric( iterable:Iterable[TaskOptiContainer] ) -> bool :
     
     return any([task_container.task.is_parametric for task_container in iterable])
@@ -365,74 +378,48 @@ def is_union_covering(target_task:T, tasks:Iterable[T]) -> bool :
         is_covered : bool : True if the task is covered by the union of the tasks in the list
     """
     
-    union         = TimeInterval(a=None,b=None)
-        
-    if not isinstance(target_task,TaskOptiContainer) :
-    
-        for other_task in tasks :
-            if isinstance(other_task,TaskOptiContainer) :
-                raise ValueError("The target_task is not a container but the list contains containers. This is not allowed")
-            
-            if union.can_be_merged_with(other_task.temporal_operator.time_interval) :
-                union = union.union(other_task.temporal_operator.time_interval)
-            else: # the union is discontinuous so it cannot be containing
-                return False
-    
-    else :
-        for other_task in tasks :
-            if isinstance(other_task,StlTask) :
-                raise ValueError(f"The target_task is of type {TaskOptiContainer.__name__} but the list contains elemtns of type {StlTask.__name__}. This is not allowed")
-            
-            if union.can_be_merged_with(other_task.task.temporal_operator.time_interval) :
-                union = union.union(other_task.task.temporal_operator.time_interval)
-            else: # the union is discontinuous so it cannot be containing
-                return False
-            
-    
-    if isinstance(target_task,TaskOptiContainer) :
-        if target_task.task.temporal_operator.time_interval in union :
-            return True
-        else :
+    target_is_container = isinstance(target_task,TaskOptiContainer)
+    for other_task in tasks :
+        if (not target_is_container) and isinstance(other_task,TaskOptiContainer) :
+            raise ValueError("The target_task is not a container but the list contains containers. This is not allowed")
+        if target_is_container and isinstance(other_task,StlTask) :
+            raise ValueError(f"The target_task is of type {TaskOptiContainer.__name__} but the list contains elemtns of type {StlTask.__name__}. This is not allowed")
+
+    # Intervals must be merged in order of their starting time: merging them in an arbitrary order (e.g. the iteration
+    # order of a python set) can wrongly declare a connected union as disconnected.
+    intervals = sorted((_time_interval_of(other_task) for other_task in tasks), key=lambda interval: interval.a)
+    union     = TimeInterval(a=None,b=None)
+    for interval in intervals :
+        if union.can_be_merged_with(interval) :
+            union = union.union(interval)
+        else: # the union is discontinuous so it cannot be containing
             return False
-    else :
-        if target_task.temporal_operator.time_interval in union :
-            return True
-        else :
-            return False
+
+    return _time_interval_of(target_task) in union
 
 
 def get_maximal_sets_of_intersecting_always_tasks(task_containers:list[TaskOptiContainer]) -> list[set[TaskOptiContainer]]:
+    """
+    Returns the maximal sets (with at least two elements) of always tasks whose time intervals have a common intersection.
+    
+    For closed intervals, a family of intervals has a common intersection iff they pairwise intersect, and the common intersection 
+    [max a_k, min b_k] always contains the starting point of one of the intervals. Hence the maximal sets are found among the sets 
+    {k : a_k <= a_i <= b_k} obtained for every starting point a_i. This is polynomial in the number of tasks, while an enumeration 
+    over the power set is exponential. The sets are returned in the order in which a power set enumeration would find them.
+    """
     
     always_tasks : list[TaskOptiContainer] = [task_container for task_container in task_containers if isinstance(task_container.task.temporal_operator,G)]
-    maximal_sets = set()
+    intervals    = [_time_interval_of(task_container) for task_container in always_tasks]
     
-    power_set: list[set[TaskOptiContainer]] = powerset(always_tasks)
-    intersecting_sets = list()
+    candidates = set()
+    for interval_i in intervals :
+        candidates.add(tuple(k for k,interval_k in enumerate(intervals) if interval_k.a <= interval_i.a <= interval_k.b))
     
-    for set_i in power_set:
-        
-        if len(set_i) == 1 : # single tasks are not considered to be intersecting with themself
-            continue
-        
-        intersection = TimeInterval(a = float("-inf"),b = float("inf"))
-        for task_container in set_i:
-            intersection = intersection / task_container.task.temporal_operator.time_interval
-        
-        if not intersection.is_empty() :
-            intersecting_sets.append(set_i)
+    maximal_sets = [candidate for candidate in candidates 
+                    if len(candidate) >= 2 and not any(set(candidate) < set(other) for other in candidates)] # single tasks are not considered to be intersecting with themself
+    maximal_sets.sort(key = lambda candidate : (len(candidate),candidate)) # same order as the power set enumeration
     
-    maximal_sets = []
-    
-    for set_i in intersecting_sets :
-        is_subset = False
-        for set_j in intersecting_sets :
-            if set_i.issubset(set_j) and set_i != set_j:
-                is_subset = True
-                break
-        if not is_subset :
-            maximal_sets.append(set_i)
-    
-    return maximal_sets
+    return [{always_tasks[k] for k in candidate} for candidate in maximal_sets]
 
 
 def get_minimal_sets_of_always_tasks_covering_by_union(task_containers:list[TaskOptiContainer]) -> list[set[TaskOptiContainer]]:
@@ -472,47 +459,26 @@ def get_minimal_sets_of_always_tasks_covering_by_union(task_containers:list[Task
     
 
 def get_maximal_sets_of_always_tasks_covering_by_intersection(task_containers:list[TaskOptiContainer]) -> list[set[TaskOptiContainer]]:
+    """
+    For each eventually task, returns the maximal set of always tasks whose intersection of time intervals contains the 
+    time interval of the eventually task (together with the eventually task itself).
+    
+    The intersection of a set of intervals contains the interval of the eventually task iff each of them contains it. So the
+    maximal set is unique and it is given by all the always tasks whose interval contains the interval of the eventually task.
+    """
     
     always_tasks_containers    : list[TaskOptiContainer] = [task_container for task_container in task_containers if isinstance(task_container.task.temporal_operator,G)]
     eventually_task_containers : list[TaskOptiContainer] = [task_container for task_container in task_containers if isinstance(task_container.task.temporal_operator,F)]
-    conflict_sets = list()
     
-    
-    for eventually_task_container in eventually_task_containers :
-        
-        intersecting_always_tasks : list[TaskOptiContainer]      = get_intersecting_tasks_for(eventually_task_container, always_tasks_containers )
-        if len(intersecting_always_tasks) == 0 :
-            continue    
-        power_set_of_intersecting_always_tasks : list[set[TaskOptiContainer]] = powerset(intersecting_always_tasks)
-    
-        for always_task_containers_set in power_set_of_intersecting_always_tasks :
-            
-            intersection = TimeInterval(a = float("-inf"),b = float("inf"))
-            for task_container in always_task_containers_set :
-                intersection = intersection / task_container.task.temporal_operator.time_interval
-            
-            if  eventually_task_container.task.temporal_operator.time_interval in intersection :
-                
-                candidate_conflict = always_task_containers_set | {eventually_task_container} #set union
-                conflict_sets.append(candidate_conflict)
-    
-    # now take the minimal ones
     maximal_conflict_sets = []
+    for eventually_task_container in eventually_task_containers :
+        eventually_interval = _time_interval_of(eventually_task_container)
+        covering_always_tasks = {always_task_container for always_task_container in always_tasks_containers 
+                                 if eventually_interval in _time_interval_of(always_task_container)}
+        if len(covering_always_tasks) :
+            maximal_conflict_sets.append(covering_always_tasks | {eventually_task_container})
     
-    for conflict_set in conflict_sets :
-        is_subset = False
-        
-        for other_set in conflict_sets :
-            if conflict_set.issubset(other_set) and conflict_set != other_set :
-                is_subset = True
-                break
-        if not is_subset :
-            maximal_conflict_sets.append(conflict_set)
-            
-
     return maximal_conflict_sets
-
-
 
 
 @dataclass(frozen=True)
@@ -568,7 +534,6 @@ class EdgeComputingAgent(Publisher) :
         self._optimizer         : ca.Opti          = ca.Opti()    # optimizer for the single agent.
         self._edge_id           : int              = edge_id      # only save the edge as a unique integer.  ex: (4,1) -> 41
         self._task_containers   : list[TaskOptiContainer] = []    # list of task containers.
-        self._warm_start_solution : ca.OptiSol   = None
         
         self._parametric_task_count   = 0
         self._communication_radius    = parameters.communication_radius  # practically infinity
@@ -588,6 +553,7 @@ class EdgeComputingAgent(Publisher) :
         self._penalty_values        = []
         self._cost_values           = []
         self._scale_factors_values  = []
+        self._parameters_history    : list[dict[int,tuple[np.ndarray,float]]] = [] # (center, scale) of each parametric task per iteration
         self._is_initialized_for_optimization = False
         self._zeta_variables = []
         
@@ -618,6 +584,11 @@ class EdgeComputingAgent(Publisher) :
     @property
     def communication_radius(self):
         return self._communication_radius
+    
+    @property
+    def parameters_history(self) -> list[dict[int,tuple[np.ndarray,float]]] :
+        """For each iteration, the (center, scale) of the parametric tasks of the agent, indexed by the id of their parent task"""
+        return self._parameters_history
     
 
     def add_task_containers(self,task_containers: Iterable[TaskOptiContainer] | TaskOptiContainer) :
@@ -733,7 +704,7 @@ class EdgeComputingAgent(Publisher) :
                 zeta = self._optimizer.variable(self._state_space_dim)* self.communication_radius #todo! change the number 2 with state space dimension when moving to higher dimensional systems
                 self._zeta_variables += [zeta]
                 
-                for task_container in conflict_set :
+                for task_container in sorted_by_task_id(conflict_set) :
                     if is_first : # they can be aligned with the first task in the conflict set
                         i,j = task_container.task.predicate.source_agent,task_container.task.predicate.target_agent
                         is_first = False
@@ -828,108 +799,117 @@ class EdgeComputingAgent(Publisher) :
         print(f"Number of parametric tasks              : {self._parametric_task_count}")
         print(f"Number of conflicting conjunctions sets : {self._number_of_conflict_sets}")
         
+        # Problem options
+        p_opts = dict(print_time    = False, 
+                      verbose       = False,
+                      expand        = True,
+                      error_on_fail = True) # raise if ipopt fails (same behaviour as Opti.solve)
         if self._jit :
-            # Problem options
-            p_opts = dict(print_time=False, 
-                        verbose=False,
-                        expand=True,
-                        compiler='shell',
-                        jit=True,  # Enable JIT compilation
-                        jit_options={"flags": '-O3', "verbose": True, "compiler": 'gcc'})  # Specify the compiler (optional, default is gcc))
-
-        else :
-            # Problem options
-            p_opts = dict(print_time=False, 
-                        verbose=False,
-                        expand=True)
-        
+            p_opts.update(compiler    = 'shell',
+                          jit         = True,  # Enable JIT compilation
+                          jit_options = {"flags": '-O3', "verbose": True, "compiler": 'gcc'})
         
         # Solver options
         s_opts = dict(
-            print_level=1,
-            tol=1e-6,
-            max_iter=1000,
+            print_level = 0,
+            sb          = "yes", # suppress the ipopt banner
+            tol         = 1e-6,
+            max_iter    = 1000,
             )
 
         self._optimizer.solver("ipopt",p_opts,s_opts)
         self._cost = cost
         
+        # The local problem is compiled once into a casadi Function mapping (consensus parameters, initial guess) to the solution.
+        # Calling it directly avoids the bookkeeping overhead of Opti.solve()/Opti.value() at every iteration and, since a 
+        # Function can be serialized, it allows solving the local problems of different agents in parallel processes.
+        self._parametric_containers = [container for container in self._task_containers if container.task.is_parametric]
+        opti = self._optimizer
+        inputs  = [container.average_consensus_param for container in self._parametric_containers] + [opti.x]
+        outputs = ([opti.x, cost, self._penalty, ca.vertcat(*[container.scale_var for container in self._parametric_containers])] + 
+                   [opti.dual(container.local_constraint) for container in self._parametric_containers])
+        self._solver_function : ca.Function = opti.to_function(f"edge_agent_{self._edge_id}", inputs, outputs)
+        self._parameters_function = ca.Function(f"parameters_{self._edge_id}", [opti.x], [ca.horzcat(*[container.eta_var for container in self._parametric_containers])])
         
+        # initial guess for the first iteration (afterwards the previous solution is used as a warm start)
+        self._current_solution : np.ndarray = np.asarray(opti.debug.value(opti.x, opti.initial()), dtype=float).reshape(-1)
+        self._has_solution = False
+        
+    @property
+    def solver_function(self) -> ca.Function :
+        """Compiled local problem: (consensus parameters..., initial guess) -> (solution, cost, penalty, scale factors, duals...)"""
+        return self._solver_function
+    
+    def value(self, expression : ca.MX) -> np.ndarray :
+        """Evaluates an expression of the optimization variables at the last solution of the local problem"""
+        if not self._has_solution :
+            raise RuntimeError(f"The local problem of agent {self._edge_id} was not solved yet.")
+        return ca.Function("value", [self._optimizer.x], [expression])(self._current_solution).full()
+    
+    def local_problem_inputs(self) -> list[np.ndarray] :
+        """Returns the numerical inputs of the compiled local problem for the current iteration"""
+        consensus_averages = [container.compute_consensus_average_parameter() for container in self._parametric_containers]
+        return consensus_averages + [self._current_solution]
+    
+    def process_local_problem_solution(self, outputs : list, print_result:bool=False) -> None :
+        """Stores the solution of the local problem (computed by `solver_function`) and updates the lagrangian coefficients"""
+        
+        outputs  = [np.asarray(output.full() if isinstance(output, ca.DM) else output, dtype=float) for output in outputs]
+        solution, cost, penalty, scales = outputs[:4]
+        duals                           = outputs[4:]
+        
+        if not np.all(np.isfinite(solution)) :
+            message = f"The solution of agent {self._edge_id} contains nan or inf values: {solution.flatten()}"
+            self._logger.error(message)
+            raise RuntimeError(message)
+        
+        self._current_solution = solution.reshape(-1)
+        self._has_solution     = True
+        
+        parameters = self._parameters_function(self._current_solution).full() # columns : (center, scale) of each parametric task
+        self._parameters_history += [{container.parent_task_id : (parameters[:-1,kk].copy(), float(parameters[-1,kk])) for kk,container in enumerate(self._parametric_containers)}]
+        
+        scales = scales.reshape(-1)
+        self._scale_factors_values += [{container.parent_task_id : float(scales[kk]) for kk,container in enumerate(self._parametric_containers)}]
+        self._penalty_values       += [float(penalty)]
+        self._cost_values          += [float(cost)]
+        
+        # Update lagrangian coefficients.
+        for container,dual in zip(self._parametric_containers,duals) :
+            container.update_lagrangian_variable_from_self(lagrangian_variable = dual.reshape((-1,1))) # Save the lagrangian variable associated with this task.
+        
+        if print_result :
+            print("--------------------------------------------------------")
+            print(f"Agent {self._edge_id } SOLUTION")
+            print("--------------------------------------------------------")
+            for container in self._parametric_containers :
+                print("Center and Scale")
+                print(self.value(container.center_var))
+                print(self.value(container.scale_var))
+            for zeta in self._zeta_variables :
+                print("Zeta")
+                print(self.value(zeta) * self.communication_radius)
+            print("penalty")
+            print(penalty)
+            print("--------------------------------------------------------")
+        
+        # Update current iteration count.
+        self._current_iteration += 1
+    
     def solve_local_problem(self,print_result:bool=False) -> None :
         
         # skip computations and add to counter
         if not self.is_computing_edge :
             self._current_iteration += 1
             return  
-
-            
-        # Update the consensus parameters.
-        for task_container in self._task_containers :
-            if task_container.task.is_parametric :
-                consensus_average = task_container.compute_consensus_average_parameter() 
-                self._optimizer.set_value(task_container.average_consensus_param,   consensus_average )
-                
-        if self._warm_start_solution != None :
-            try :
-                self._optimizer.set_initial(self._warm_start_solution.value_variables())
-            except Exception as e:
-                message = "An error occured while setting the warm start solution. The error is probably due to the fact that the warm start solution has some nana or inf values."
-                solution_print = f"The warm start solution is: {self._warm_start_solution.value_variables()}"
-                self._logger.error(message + "\n" + solution_print)
-                raise RuntimeError(message + "\n" + solution_print)
-         
-
+        
         try :
-            with contextlib.redirect_stdout(f):
-                sol : ca.OptiSol = self._optimizer.solve() 
-                # Reset the StringIO buffer
-                f.seek(0)
-                f.truncate(0)
-                
+            outputs = self._solver_function(*self.local_problem_inputs())
         except  Exception as e:
             self._logger.error(f"An error occured while solving the optimization problem for agent {self._edge_id}. The error message is: {e}")
             raise e
         
-        if print_result :
-            print("--------------------------------------------------------")
-            print(f"Agent {self._edge_id } SOLUTION")
-            print("--------------------------------------------------------")
-            for task_container in self._task_containers :
-                if task_container.task.is_parametric :
-                    print("Center and Scale")
-                    print(self._optimizer.value(task_container.center_var))
-                    print(self._optimizer.value(task_container.scale_var))
-                    for zeta in self._zeta_variables :
-                        print("Zeta")
-                        print(self._optimizer.value(zeta) * self.communication_radius)
-            print("penalty")
-            print(self._optimizer.value(self._penalty))
-            print("--------------------------------------------------------")
-        
-        
-        parametric_tasks = [task_container for task_container in self._task_containers if task_container.task.is_parametric]
-        currents_scale = {}
-        
-        for parametric_tasks in parametric_tasks :
-            currents_scale[parametric_tasks.parent_task_id] = self._optimizer.value(parametric_tasks.scale_var)
-            
-        self._scale_factors_values += [currents_scale]
-        self._penalty_values       += [self._optimizer.value(self._penalty)]
-        self._cost_values          += [self._optimizer.value(self._cost)]
-        
-        
-        self._warm_start_solution = sol
-        
-        # Update lagrangian coefficients
-        for task_container in self._task_containers :
-            if task_container.task.is_parametric :
-                
-                lagrangian_coefficient = self._optimizer.value(self._optimizer.dual(task_container.local_constraint))[:,np.newaxis]
-                task_container.update_lagrangian_variable_from_self(lagrangian_variable=lagrangian_coefficient) # Save the lagrangian variable associated with this task.
-        
-        
-        # Update current iteration count.
-        self._current_iteration += 1
+        self.process_local_problem_solution(outputs, print_result = print_result)
     
     
     def step_consensus_variables_with_currently_available_lagrangian_coefficients(self) -> None :
@@ -987,8 +967,8 @@ class EdgeComputingAgent(Publisher) :
         
         if task_container.task.is_parametric :
             try :
-                center = np.asanyarray(self._optimizer.value(task_container.center_var))
-                scale  = float(self._optimizer.value(task_container.scale_var))
+                center = self.value(task_container.center_var).flatten()
+                scale  = float(self.value(task_container.scale_var))
             except Exception as e :
                 message = f"Error trying to retrieve the optimization variables for task {task_container.task.task_id}. Probably the optimization was not run yet. Error: {e}"
                 self._logger.error(message)
@@ -1029,6 +1009,58 @@ class EdgeComputingGraph(nx.Graph) :
         self._node[node_for_adding][AGENT] = EdgeComputingAgent(edge_id = node_for_adding,parameters = parameters)
         
         
+_WORKER_SOLVERS : dict[int,ca.Function] = {} # compiled local problems available in a worker process
+
+def _init_worker(serialized_solvers : dict[int,str]) -> None :
+    global _WORKER_SOLVERS
+    _WORKER_SOLVERS = {edge_id : ca.Function.deserialize(serialized) for edge_id,serialized in serialized_solvers.items()}
+
+def _solve_in_worker(edge_id_and_inputs : tuple[int,list[np.ndarray]]) -> list[np.ndarray] :
+    edge_id, inputs = edge_id_and_inputs
+    return [output.full() for output in _WORKER_SOLVERS[edge_id](*inputs)]
+
+
+class _LocalProblemsSolver :
+    """
+    Solves the local problems of a set of edge agents for one iteration of the decomposition, either sequentially or using a pool of processes.
+    Each process receives the compiled local problems once (as serialized casadi Functions) and afterwards only the numerical inputs
+    (consensus parameters and warm start) are exchanged at every iteration.
+    """
+    def __init__(self, agents : list["EdgeComputingAgent"], n_workers : int | None = 1) -> None :
+        self._agents = agents
+        if n_workers is None :
+            n_workers = os.cpu_count() or 1
+        self._n_workers = max(1, min(int(n_workers), len(agents)))
+        self._pool      = None
+        
+        if self._n_workers > 1 :
+            # largest problems are dispatched first for a better load balancing (the agents are independent so the order does not matter)
+            self._agents = sorted(agents, key = lambda agent: agent.optimizer.ng, reverse = True)
+            # fork avoids re-importing the main script in the workers (that would require an `if __name__ == "__main__"` guard)
+            method  = "fork" if "fork" in mp.get_all_start_methods() else "spawn"
+            serialized = {agent.edge_id : agent.solver_function.serialize() for agent in agents}
+            self._pool = mp.get_context(method).Pool(processes = self._n_workers, initializer = _init_worker, initargs = (serialized,))
+    
+    def solve_all(self) -> None :
+        if self._pool is None :
+            for agent in self._agents :
+                agent.solve_local_problem()
+            return
+        
+        jobs    = [(agent.edge_id, agent.local_problem_inputs()) for agent in self._agents]
+        results = self._pool.map(_solve_in_worker, jobs, chunksize = 1)
+        for agent,outputs in zip(self._agents,results) :
+            agent.process_local_problem_solution(outputs)
+    
+    def __enter__(self) :
+        return self
+    
+    def __exit__(self, *args) -> None :
+        if self._pool is not None :
+            self._pool.terminate()
+            self._pool = None
+    
+
 def extract_computing_graph_from_communication_graph(communication_graph :CommunicationGraph, parameters: DecompositionParameters) -> EdgeComputingGraph :
         
     if not nx.is_tree(communication_graph) :
@@ -1063,8 +1095,62 @@ def extract_computing_graph_from_communication_graph(communication_graph :Commun
     
     
 
-def run_task_decomposition(communication_graph:nx.Graph,task_graph:nx.Graph,parameters : DecompositionParameters = DecompositionParameters(),logger_file:str = None,logger_level:int = logging.INFO, jit:bool= False) :
-    """Task decomposition pipeline"""
+def extract_decomposition_history(computing_graph:"EdgeComputingGraph") -> list[dict] :
+    """
+    Collects the evolution of the decomposition (for visualization) as plain numpy data, one entry per decomposed (parent) task:
+    
+        parent_task_id, source, target : parent task and its direction (the same as the decomposition path)
+        center, vertices               : center and vertices (around the origin) of the parent predicate. The set is center + polytope.
+        time_interval                  : (a, b) of the temporal operator of the parent task
+        path                           : nodes of the communication path used for the decomposition, from source to target
+        centers  (iterations, n_edges, dim)  : center of the subtask on each edge (path[k], path[k+1]) at each iteration
+        scales   (iterations, n_edges)       : scale factor of the subtask on each edge. The set of the subtask is center + scale * polytope.
+    """
+    entries : dict[int,dict] = {}
+    for node in computing_graph.nodes :
+        agent : EdgeComputingAgent = computing_graph.nodes[node][AGENT]
+        if not agent.is_computing_edge :
+            continue
+        for container in agent.task_containers :
+            if not container.task.is_parametric :
+                continue
+            parent = container.parent_task
+            entry  = entries.setdefault(parent.task_id, dict(parent_task_id = parent.task_id,
+                                                              source         = parent.predicate.source_agent,
+                                                              target         = parent.predicate.target_agent,
+                                                              center         = np.asarray(parent.predicate.center, dtype=float).reshape(-1),
+                                                              vertices       = np.hstack(parent.predicate.vertices).T,
+                                                              time_interval  = (parent.temporal_operator.time_interval.a, parent.temporal_operator.time_interval.b),
+                                                              path           = list(container._decomposition_path),
+                                                              edges          = {}))
+            edge = (container.task.predicate.source_agent, container.task.predicate.target_agent)
+            entry["edges"][edge] = agent.parameters_history
+    
+    history = []
+    for entry in entries.values() :
+        path       = entry.pop("path")
+        edges      = entry.pop("edges")
+        per_edge   = [edges[(path[k], path[k+1])] for k in range(len(path)-1)]
+        task_id    = entry["parent_task_id"]
+        entry["path"]    = path
+        entry["centers"] = np.array([[iteration[task_id][0] for iteration in edge_history] for edge_history in per_edge]).transpose(1,0,2)
+        entry["scales"]  = np.array([[iteration[task_id][1] for iteration in edge_history] for edge_history in per_edge]).T
+        history.append(entry)
+    return sorted(history, key = lambda entry : entry["parent_task_id"])
+
+
+def run_task_decomposition(communication_graph:nx.Graph,task_graph:nx.Graph,parameters : DecompositionParameters = DecompositionParameters(),logger_file:str = None,logger_level:int = logging.INFO, jit:bool= False, n_workers:int = 1) :
+    """
+    Task decomposition pipeline
+    
+    Args:
+        communication_graph : communication graph (must be a tree)
+        task_graph          : task graph
+        parameters          : decomposition parameters (see :class: 'DecompositionParameters')
+        jit                 : just in time compilation of the local problems (requires gcc)
+        n_workers           : number of processes used to solve the local problems of the edge agents in parallel at every iteration.
+                              The result does not depend on this number. Use n_workers = None to use all the available cores.
+    """
     
     # Normalize the task graph and the communication graph to have the same nodes as a precaution.
     normalize_graphs(communication_graph, task_graph)
@@ -1159,27 +1245,31 @@ def run_task_decomposition(communication_graph:nx.Graph,task_graph:nx.Graph,para
 
 
     # Solution loop.
-    for jj in tqdm(range(parameters.number_of_optimization_iterations )) :
-        
-        # Everyone shares the current consensus variables.
-        for node in computing_graph.nodes :
-            computing_graph.nodes[node][AGENT].notify("new_consensus_variable")
+    computing_agents : list[EdgeComputingAgent] = [computing_graph.nodes[node][AGENT] for node in computing_graph.nodes]
+    solving_agents   : list[EdgeComputingAgent] = [agent for agent in computing_agents if agent.is_computing_edge]
+    
+    with _LocalProblemsSolver(solving_agents, n_workers = n_workers) as local_problems_solver :
+        for jj in tqdm(range(parameters.number_of_optimization_iterations )) :
             
-        # Everyone solves the local problem and updates the lagrangian variables.
-        for node in computing_graph.nodes :
-            computing_graph.nodes[node][AGENT].solve_local_problem(  print_result=False )
+            # Everyone shares the current consensus variables.
+            for agent in computing_agents :
+                agent.notify("new_consensus_variable")
+                
+            # Everyone solves the local problem and updates the lagrangian variables (the local problems are independent and can be solved in parallel).
+            local_problems_solver.solve_all()
+            for agent in computing_agents :
+                if not agent.is_computing_edge :
+                    agent.solve_local_problem() # only increases the iteration counter
+                
+            # Everyone updates the value of the consensus variables.
+            for agent in computing_agents :
+                agent.notify("new_lagrangian_variable")
             
-        # Everyone updates the value of the consensus variables.
-        for node in computing_graph.nodes :
-            computing_graph.nodes[node][AGENT].notify("new_lagrangian_variable")
-        
-        # Everyone updates the consensus variables using the lagrangian coefficients updates.
-        for node in computing_graph.nodes :
-            computing_graph.nodes[node][AGENT].step_consensus_variables_with_currently_available_lagrangian_coefficients()
+            # Everyone updates the consensus variables using the lagrangian coefficients updates.
+            for agent in computing_agents :
+                agent.step_consensus_variables_with_currently_available_lagrangian_coefficients()
     
     
-    
- 
     decomposition_accuracy_per_task = {}
     
     for iteration in range(parameters.number_of_optimization_iterations) :
@@ -1260,11 +1350,11 @@ def run_task_decomposition(communication_graph:nx.Graph,task_graph:nx.Graph,para
             task = task_container.task
             
             if task.predicate.source_agent != edge[0] :
-                center = -np.asarray(agent.optimizer.value(task_container.center_var)).flatten()
-                scale  = float(agent.optimizer.value(task_container.scale_var))
+                center = -agent.value(task_container.center_var).flatten()
+                scale  = float(agent.value(task_container.scale_var))
             else :
-                center = np.asarray(agent.optimizer.value(task_container.center_var)).flatten()
-                scale  = float(agent.optimizer.value(task_container.scale_var))
+                center = agent.value(task_container.center_var).flatten()
+                scale  = float(agent.value(task_container.scale_var))
                 
             center_sum += center
             scale_sum  += scale
@@ -1276,7 +1366,7 @@ def run_task_decomposition(communication_graph:nx.Graph,task_graph:nx.Graph,para
         print(f"Original center        : {critical_task.predicate.center.flatten()}")
         print(f"Center summation       : {center_sum}")  
         print(f"Decomposition accuracy : {scale_sum}")
-        print(f"Final Penalty value    : {agent.optimizer.value(agent._penalty)}")
+        print(f"Final Penalty value    : {float(agent.value(agent._penalty))}")
         print("Make sure to check the penalties plot for convergence.\n If the penalties did not go to zero, then the optimization\n did not converge to constraint satisfaction.")
     
     return new_task_graph,computing_graph,  agents_cost_and_penalties,decomposition_accuracy_per_task 

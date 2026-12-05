@@ -85,7 +85,8 @@ def simulate_agents(multi_agent_system : MultiAgentSystem, final_time:float, log
         look_ahead_time = final_time
     else :
         look_ahead_time = time_step*round(look_ahead_time/time_step)
-    switch_times    = np.arange(0.,final_time,look_ahead_time)
+    # controllers are re-created every `steps_per_window` steps (integer arithmetic: comparing float times is not reliable)
+    steps_per_window = max(1, round(look_ahead_time/time_step))
     
     
     # Run token passing algorithm.
@@ -116,7 +117,7 @@ def simulate_agents(multi_agent_system : MultiAgentSystem, final_time:float, log
             #########################################################
             # Create new controllers at every switch time.
             #########################################################
-            if time in switch_times:  
+            if iteration % steps_per_window == 0:  
                 print("Switching to new time window.")
                 controllers : dict[int,STLController]= dict()
                 # Set up the controller for each agent.
