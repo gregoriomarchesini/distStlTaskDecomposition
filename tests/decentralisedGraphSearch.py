@@ -1,6 +1,5 @@
 from networkx import Graph,complete_graph,wheel_graph, draw_networkx,diameter, neighbors, sudoku_graph
 import matplotlib.pyplot as plt
-import polytope
 
 
 class SearchTemplate():

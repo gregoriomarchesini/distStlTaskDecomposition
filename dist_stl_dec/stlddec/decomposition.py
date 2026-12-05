@@ -871,8 +871,8 @@ class EdgeComputingAgent(Publisher) :
         
         scales = scales.reshape(-1)
         self._scale_factors_values += [{container.parent_task_id : float(scales[kk]) for kk,container in enumerate(self._parametric_containers)}]
-        self._penalty_values       += [float(penalty)]
-        self._cost_values          += [float(cost)]
+        self._penalty_values       += [np.asarray(penalty).item()]
+        self._cost_values          += [np.asarray(cost).item()]
         
         # Update lagrangian coefficients.
         for container,dual in zip(self._parametric_containers,duals) :
@@ -968,7 +968,7 @@ class EdgeComputingAgent(Publisher) :
         if task_container.task.is_parametric :
             try :
                 center = self.value(task_container.center_var).flatten()
-                scale  = float(self.value(task_container.scale_var))
+                scale  = self.value(task_container.scale_var).item()
             except Exception as e :
                 message = f"Error trying to retrieve the optimization variables for task {task_container.task.task_id}. Probably the optimization was not run yet. Error: {e}"
                 self._logger.error(message)
@@ -1351,10 +1351,10 @@ def run_task_decomposition(communication_graph:nx.Graph,task_graph:nx.Graph,para
             
             if task.predicate.source_agent != edge[0] :
                 center = -agent.value(task_container.center_var).flatten()
-                scale  = float(agent.value(task_container.scale_var))
+                scale  = agent.value(task_container.scale_var).item()
             else :
                 center = agent.value(task_container.center_var).flatten()
-                scale  = float(agent.value(task_container.scale_var))
+                scale  = agent.value(task_container.scale_var).item()
                 
             center_sum += center
             scale_sum  += scale
@@ -1366,7 +1366,7 @@ def run_task_decomposition(communication_graph:nx.Graph,task_graph:nx.Graph,para
         print(f"Original center        : {critical_task.predicate.center.flatten()}")
         print(f"Center summation       : {center_sum}")  
         print(f"Decomposition accuracy : {scale_sum}")
-        print(f"Final Penalty value    : {float(agent.value(agent._penalty))}")
+        print(f"Final Penalty value    : {agent.value(agent._penalty).item()}")
         print("Make sure to check the penalties plot for convergence.\n If the penalties did not go to zero, then the optimization\n did not converge to constraint satisfaction.")
     
     return new_task_graph,computing_graph,  agents_cost_and_penalties,decomposition_accuracy_per_task 

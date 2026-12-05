@@ -732,9 +732,9 @@ def create_approximate_ball_constraints2d(radius:float,points_number:int)-> tupl
         Arows += [outer_normal]
         brows += [np.array([[b]])]
     
-    A = np.row_stack(Arows)
-    b = np.row_stack(brows)
-    vertices = np.row_stack(vertices)
+    A = np.vstack(Arows)
+    b = np.vstack(brows)
+    vertices = np.vstack(vertices)
 
     return A,b,vertices
 
@@ -770,9 +770,9 @@ def create_box_constraint_function(bounds: list[list[float,float]])-> tuple[np.n
         except :
             raise ValueError(f"Bounds should be a list of lists with two elements. Got {bounds} instead")
 
-    A = np.row_stack(Arows)
-    b = np.row_stack(brows)
-    vertices = np.row_stack(vertices)
+    A = np.vstack(Arows)
+    b = np.vstack(brows)
+    vertices = np.vstack(vertices)
 
     return A,b,vertices
 

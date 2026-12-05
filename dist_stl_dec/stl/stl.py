@@ -1,6 +1,6 @@
 import numpy as np
 import casadi as ca
-import polytope as pc
+from . import geometry as pc  # lightweight replacement of the `polytope` package
 from   typing import TypeAlias, Union
 from   abc import ABC, abstractmethod
 import sys

@@ -15,7 +15,7 @@ dependencies = [
   "numpy",
   "tqdm",
   "networkx",
-  "polytope",
+  "scipy",
 ]
 [tool.setuptools.packages.find]
 include = ["dist_stl_dec*"] # the package and all its subpackages

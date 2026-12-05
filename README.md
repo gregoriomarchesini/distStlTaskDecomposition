@@ -1,4 +1,4 @@
-![Static Badge](https://img.shields.io/badge/signal%20temporal%20logic-formal%20methods-blue) ![Static Badge](https://img.shields.io/badge/KTH-DHSG-Green) ![Static Badge](https://img.shields.io/badge/python-3.11-pink)
+![Static Badge](https://img.shields.io/badge/signal%20temporal%20logic-formal%20methods-blue) ![Static Badge](https://img.shields.io/badge/KTH-DHSG-Green) ![Static Badge](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13-pink)
 
 # Distributed Signal Temporal Logic Task Decomposition Under Communication Constraints :robot:
 
@@ -22,10 +22,10 @@ A team of agents receives a set of collaborative Signal Temporal Logic (STL) tas
 
 ## Installation
 
-The package was tested with `python3.11`. The `polytope` package has shown compatibility problems with numpy in other Python versions.
+The package only depends on standard scientific packages (`numpy`, `scipy`, `casadi`, `networkx`, `matplotlib`, `tqdm`). It is tested with Python 3.11, 3.12 and 3.13, including numpy 2.5.
 
 ```bash
-python3.11 -m venv .venv && source .venv/bin/activate   # recommended
+python3 -m venv .venv && source .venv/bin/activate   # recommended
 pip install -e .
 ```
 

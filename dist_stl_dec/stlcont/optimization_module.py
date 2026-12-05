@@ -1,6 +1,6 @@
 import numpy as np
 import casadi as ca
-import polytope as pc
+from ..stl import geometry as pc
 from abc import ABC, abstractmethod
 
 from ..stl.dynamics  import DynamicalModel

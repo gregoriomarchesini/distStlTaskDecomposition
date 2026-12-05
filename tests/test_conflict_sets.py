@@ -5,7 +5,7 @@ Checks the polynomial conflict-set computations against a brute force enumeratio
 Run with: python -m pytest tests/test_conflict_sets.py
 """
 import numpy as np
-import polytope as pc
+from dist_stl_dec.stl import geometry as pc
 
 from dist_stl_dec.stl.stl import CollaborativePredicate, StlTask, TimeInterval, G, F, regular_2D_polytope
 from dist_stl_dec.stlddec.decomposition import (TaskOptiContainer, powerset, get_intersecting_tasks_for, is_union_covering,
