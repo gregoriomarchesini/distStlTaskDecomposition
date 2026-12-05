@@ -15,3 +15,6 @@ simulations/publication_testing
 # rendered videos / previews
 *.mp4
 simulations/**/preview.png
+
+# ...except the demo shown in the README
+!assets/media/*.mp4
